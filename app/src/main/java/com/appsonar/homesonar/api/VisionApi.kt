@@ -1,7 +1,9 @@
 package com.appsonar.homesonar.api
 
 import android.content.Context
+import com.appsonar.common.llm.LlmRequestParams
 import com.appsonar.common.llm.ModelPricing
+import com.appsonar.common.llm.ModelSet
 import com.appsonar.common.llm.ProviderSettings
 import com.appsonar.homesonar.data.Item
 import kotlinx.coroutines.Dispatchers
@@ -25,12 +27,20 @@ object VisionApi {
 
     private val JSON = "application/json".toMediaType()
 
-    private val client = OkHttpClient.Builder()
+    /** Obergrenze der sichtbaren Antwort; Denkphase regelt [LlmRequestParams]. */
+    private const val MAX_TOKENS = 1024
+
+    /** Für Tests ersetzbar (kurze Zeitlimits). */
+    internal var client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
     class ApiException(message: String) : IOException(message)
+
+    /** Für Tests überschreibbar (MockWebServer statt echter Anbieter-URLs). */
+    internal var anthropicUrl = "https://api.anthropic.com/v1/messages"
+    internal var openAiUrl = "https://api.openai.com/v1/chat/completions"
 
     data class DetectedObject(val name: String)
 
@@ -81,17 +91,34 @@ object VisionApi {
             if (match in 1..items.size) match - 1 else null
         }
 
-    private fun requestVision(context: Context, photo: File, prompt: String): String {
-        val config = ProviderSettings.activeConfig(context)
-            ?: throw ApiException("Kein aktiver API-Key — in den Einstellungen hinterlegen oder aktivieren.")
-        val imageBase64 = com.appsonar.homesonar.util.Photos.toBase64(photo)
+    private fun requestVision(context: Context, photo: File, prompt: String): String =
+        request(context, com.appsonar.homesonar.util.Photos.toBase64(photo), prompt)
 
-        return if (config.provider == ProviderSettings.PROVIDER_OPENAI) {
-            requestOpenAi(context, config.apiKey, config.model, imageBase64, prompt)
-        } else {
-            requestAnthropic(context, config.apiKey, config.model, imageBase64, prompt)
+    /** Schickt Bild und Prompt an den aktiven Anbieter und liefert den Antworttext. */
+    internal fun request(context: Context, imageBase64: String, prompt: String): String {
+        val config = ProviderSettings.activeConfig(context, ModelSet.AKTUELL)
+            ?: throw ApiException("Kein aktiver API-Key — in den Einstellungen hinterlegen oder aktivieren.")
+        return try {
+            if (config.provider == ProviderSettings.PROVIDER_OPENAI) {
+                requestOpenAi(context, config.apiKey, config.model, imageBase64, prompt)
+            } else {
+                requestAnthropic(context, config.apiKey, config.model, imageBase64, prompt)
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw netzfehler(e)
         }
     }
+
+    /** Netzfehler im Klartext — die Oberfläche zeigt die Meldung direkt an. */
+    private fun netzfehler(e: IOException) = ApiException(
+        when (e) {
+            is java.net.UnknownHostException -> "Keine Internetverbindung — der KI-Dienst ist nicht erreichbar."
+            is java.net.SocketTimeoutException -> "Die KI hat nicht rechtzeitig geantwortet (Zeitüberschreitung)."
+            else -> "Die Verbindung zum KI-Dienst ist abgebrochen."
+        },
+    )
 
     /** Bucht die geschätzten Kosten eines Aufrufs auf den Zähler des Anbieters. */
     private fun trackCost(
@@ -114,7 +141,7 @@ object VisionApi {
     ): String {
         val body = JSONObject().apply {
             put("model", model)
-            put("max_tokens", 1024)
+            LlmRequestParams.applyAnthropic(this, model, MAX_TOKENS)
             put("messages", JSONArray().put(JSONObject().apply {
                 put("role", "user")
                 put("content", JSONArray()
@@ -135,7 +162,7 @@ object VisionApi {
         }
 
         val request = Request.Builder()
-            .url("https://api.anthropic.com/v1/messages")
+            .url(anthropicUrl)
             .header("x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01")
             .post(body.toString().toRequestBody(JSON))
@@ -157,6 +184,9 @@ object VisionApi {
             if (json.optString("stop_reason") == "refusal") {
                 throw ApiException("Die Anfrage wurde vom Modell abgelehnt.")
             }
+            if (json.optString("stop_reason") == "max_tokens") {
+                throw ApiException("Antwort abgeschnitten (Token-Limit erreicht).")
+            }
             val content = json.getJSONArray("content")
             for (i in 0 until content.length()) {
                 val block = content.getJSONObject(i)
@@ -177,7 +207,7 @@ object VisionApi {
     ): String {
         val body = JSONObject().apply {
             put("model", model)
-            put("max_tokens", 1024)
+            LlmRequestParams.applyOpenAi(this, model, MAX_TOKENS)
             put("messages", JSONArray().put(JSONObject().apply {
                 put("role", "user")
                 put("content", JSONArray()
@@ -196,7 +226,7 @@ object VisionApi {
         }
 
         val request = Request.Builder()
-            .url("https://api.openai.com/v1/chat/completions")
+            .url(openAiUrl)
             .header("Authorization", "Bearer $apiKey")
             .post(body.toString().toRequestBody(JSON))
             .build()
@@ -214,9 +244,14 @@ object VisionApi {
                     outputTokens = usage.optLong("completion_tokens", 0L),
                 )
             }
-            return json
-                .getJSONArray("choices").getJSONObject(0)
-                .getJSONObject("message").getString("content")
+            val choice = json.getJSONArray("choices").getJSONObject(0)
+            if (choice.optString("finish_reason") == "length") {
+                throw ApiException("Antwort abgeschnitten (Token-Limit erreicht).")
+            }
+            val message = choice.getJSONObject("message")
+            val text = if (message.isNull("content")) "" else message.getString("content")
+            if (text.isBlank()) throw ApiException("Leere Antwort vom Modell.")
+            return text
         }
     }
 

@@ -12,10 +12,10 @@ und später per Foto wiederfinden („Wo gehört das hin?“).
 - **Wiederfinden**: Einen einzelnen Gegenstand fotografieren → die App
   gleicht ihn mit den gespeicherten Gegenständen ab und zeigt den
   hinterlegten Ort an.
-- **KI-Anbieter wählbar**: Anthropic (Claude, Standard `claude-opus-4-8`)
-  oder OpenAI (Standard `gpt-4o-mini`). Der API-Key wird in den
+- **KI-Anbieter wählbar**: Anthropic (Claude, Standard `claude-sonnet-5-6`)
+  oder OpenAI (Standard `gpt-6-luna`). Der API-Key wird in den
   Einstellungen hinterlegt und nur lokal gespeichert; das Modell ist frei
-  wählbar (z. B. `claude-haiku-4-5` für günstigere Analysen).
+  wählbar (z. B. `claude-haiku-5-5` für günstigere Analysen).
 - **Lokale Daten**: Gegenstände und Fotos bleiben auf dem Gerät
   (JSON-Datei + app-privater Fotospeicher). Nur zur Analyse wird das
   jeweilige Foto an den gewählten KI-Anbieter übertragen.
